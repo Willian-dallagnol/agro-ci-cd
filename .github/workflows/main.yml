@@ -1,0 +1,96 @@
+# Pipeline de CI/CD completa: valida (lint), testa, builda e publica no GitHub Pages.
+name: CI/CD
+
+# QUANDO a pipeline roda:
+on:
+  push:
+    branches: [main] # todo push na main -> roda CI e faz deploy
+  pull_request:
+    branches: [main] # todo PR para a main -> roda apenas CI (sem deploy)
+
+# PERMISSÕES que o GITHUB_TOKEN recebe nesta execução.
+# Necessárias para o deploy no GitHub Pages.
+permissions:
+  contents: read # ler o código do repositório
+  pages: write # publicar no GitHub Pages
+  id-token: write # autenticação OIDC exigida pelo deploy-pages
+
+# Evita dois deploys simultâneos disputando o mesmo ambiente.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  # ----------------------------------------------------------------
+  # JOB 1 — Integração Contínua: instala, linta, testa e builda.
+  # ----------------------------------------------------------------
+  ci:
+    name: Lint, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Baixa o código do repositório para a máquina do runner.
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      # 2. Instala o Node.js. O cache acelera execuções futuras
+      #    reaproveitando as dependências já baixadas.
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      # 3. Instala as dependências de forma limpa e reprodutível.
+      #    'npm ci' usa o package-lock.json (ideal para CI).
+      - name: Instalar dependências
+        run: npm ci
+
+      # 4. Validação de código (ESLint).
+      - name: Rodar lint
+        run: npm run lint
+
+      # 5. Testes automatizados (Jest).
+      - name: Rodar testes
+        run: npm run test
+
+      # 6. Configura o GitHub Pages e descobre o base_path
+      #    (ex.: "/nome-do-repo"), que é injetado no build.
+      #    enablement: true tenta HABILITAR o Pages com a fonte "GitHub Actions"
+      #    automaticamente — evita o 404 quando o Pages ainda não foi ativado
+      #    nas configurações do repositório.
+      - name: Configurar GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      # 7. Build de produção. Gera a pasta "out/" (export estático).
+      - name: Rodar build
+        run: npm run build
+        env:
+          NEXT_PUBLIC_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+
+      # 8. Empacota a pasta "out/" como artefato do Pages.
+      #    Só faz sentido quando vamos realmente publicar (push na main).
+      - name: Subir artefato do Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./out
+
+  # ----------------------------------------------------------------
+  # JOB 2 — Entrega Contínua: publica o artefato no GitHub Pages.
+  # Só roda após o CI passar E apenas em push na main.
+  # ----------------------------------------------------------------
+  deploy:
+    name: Deploy no GitHub Pages
+    needs: ci # depende do job "ci": se algo falhar lá, o deploy não acontece
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publicar no GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
